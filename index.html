@@ -332,11 +332,10 @@ function migrate(){
 async function init(){
   D=today();
   try{const j=localStorage.getItem(KEY);if(j)adopt(JSON.parse(j))}catch(e){}
-  if(!window.claude)await sbPull();
   build();render();autoY();
   if(!S.sizes.length)tab("add");
   try{
-    const db=window.claude?await claude.use("db"):SBDB;
+    const db=window.claude&&await claude.use("db");
     if(db){
       dbDoc=db.doc("warehouse/v2");
       dbDoc.onSnapshot(s=>{
@@ -2288,141 +2287,7 @@ function tab(t){
   document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on",b.dataset.t===t));
 }
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{tab(b.dataset.t);render()});
-
-/* ---------- تسجيل الدخول والمزامنة مع Supabase ---------- */
-const SB_URL="https://tnqeobihykjahhnoysqw.supabase.co",SB_KEY="sb_publishable_RBI8-m0bvag4PLkyqxLmQQ_0QyEXRa8",SB_ROW="warehouse_v2",SBS="sb_sess",SBD="cwh_dirty";
-let sbVer=0,sbTimer=null,sbPushing=false,sbSeen=null,sbInited=false,sbTicking=false;
-const sbLoad=()=>{try{return JSON.parse(localStorage.getItem(SBS)||"null")}catch(e){return null}};
-const sbSave=v=>{try{v?localStorage.setItem(SBS,JSON.stringify(v)):localStorage.removeItem(SBS)}catch(e){}};
-const sbDirty=()=>{try{return !!localStorage.getItem(SBD)}catch(e){return false}};
-function sbSt(t,bad){const e=document.getElementById("sbst");if(e){e.textContent=t;e.style.background=bad?"#0004":"none";e.style.padding=bad?"2px 8px":"0";e.style.borderRadius="10px"}}
-async function sbAuth(grant,body){
-  const r=await fetch(SB_URL+"/auth/v1/token?grant_type="+grant,{method:"POST",headers:{apikey:SB_KEY,"Content-Type":"application/json"},body:JSON.stringify(body)});
-  const j=await r.json().catch(()=>({}));
-  if(!r.ok){const e=new Error(j.error_description||j.msg||j.message||"auth");e.status=r.status;throw e}
-  const v={access_token:j.access_token,refresh_token:j.refresh_token,expires_at:j.expires_at||Math.floor(Date.now()/1000)+(j.expires_in||3600),email:(j.user&&j.user.email)||body.email||(sbLoad()||{}).email||""};
-  sbSave(v);return v;
-}
-async function sbToken(force){
-  let v=sbLoad();if(!v)throw Object.assign(new Error("no session"),{status:401});
-  if(!force&&v.expires_at-60>Date.now()/1000)return v.access_token;
-  try{v=await sbAuth("refresh_token",{refresh_token:v.refresh_token});return v.access_token}
-  catch(e){
-    if(e.status===400||e.status===401||e.status===403){sbSave(null);sbShowLogin();throw e}
-    return v.access_token; /* مفيش نت: نكمل بالقديم */
-  }
-}
-async function sbReq(path,opt,retry){
-  const tk=await sbToken();
-  const r=await fetch(SB_URL+path,Object.assign({},opt,{headers:Object.assign({apikey:SB_KEY,Authorization:"Bearer "+tk,"Content-Type":"application/json"},(opt&&opt.headers)||{})}));
-  if(r.status===401&&!retry){await sbToken(true);return sbReq(path,opt,true)}
-  if(!r.ok){const e=new Error("http "+r.status);e.status=r.status;throw e}
-  return r;
-}
-async function sbGet(){const r=await sbReq("/rest/v1/store?key=eq."+SB_ROW+"&select=value,updated_at");const a=await r.json();return a[0]||null}
-async function sbUpsert(json){await sbReq("/rest/v1/store?on_conflict=key",{method:"POST",headers:{Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify({key:SB_ROW,value:json,updated_at:new Date().toISOString()})})}
-/* أول ما يفتح: ناخد آخر نسخة من السحابة قبل ما نعرض أي حاجة */
-async function sbPull(){
-  if(sbDirty())return;
-  try{
-    const r=await Promise.race([sbGet(),new Promise((_,j)=>setTimeout(()=>j(new Error("timeout")),6000))]);
-    sbSeen=r&&r.value?r.value:"∅";
-    if(r&&r.value){
-      if(S.sizes.length&&JSON.stringify(S)!==r.value){try{localStorage.setItem("cwh_prev",JSON.stringify(S))}catch(e){}}
-      try{localStorage.setItem(KEY,r.value)}catch(e){}
-      adopt(JSON.parse(r.value));
-    }
-    sbSt("☁ متزامن");
-  }catch(e){sbSt("⚠ بدون نت",true)}
-}
-/* الحفظ: بنجمّع التعديلات القريبة ونبعتها مرة واحدة */
-function sbPush(){
-  sbVer++;
-  try{localStorage.setItem(SBD,"1")}catch(e){}
-  sbSt("… بيحفظ");
-  clearTimeout(sbTimer);
-  sbTimer=setTimeout(()=>{sbTimer=null;sbFlush()},700);
-  return Promise.resolve();
-}
-async function sbFlush(){
-  if(sbPushing)return;
-  sbPushing=true;
-  try{
-    while(sbDirty()){
-      const json=JSON.stringify(S),v=sbVer;
-      await sbUpsert(json);
-      sbSeen=json;
-      if(v===sbVer){try{localStorage.removeItem(SBD)}catch(e){}}
-    }
-    sbSt("☁ متزامن");
-  }catch(e){sbSt("⚠ مش محفوظ على السحابة",true)}
-  finally{sbPushing=false}
-}
-/* متابعة التغييرات اللي بتيجي من أجهزة تانية */
-function sbWatch(cb){
-  const tick=async()=>{
-    if(sbTicking||!sbLoad())return;
-    if(sbTimer||sbPushing)return;
-    if(sbDirty()){sbFlush();return}
-    sbTicking=true;
-    const v=sbVer;
-    try{
-      const r=await sbGet();
-      if(v!==sbVer||sbTimer||sbPushing)return;
-      const cur=r&&r.value?r.value:"∅";
-      sbSt("☁ متزامن");
-      if(cur===sbSeen)return;
-      sbSeen=cur;
-      if(r&&r.value&&S.sizes.length&&JSON.stringify(S)!==r.value){try{localStorage.setItem("cwh_prev",JSON.stringify(S))}catch(e){}}
-      cb(r&&r.value?{exists:true,data:()=>({json:r.value})}:{exists:false,data:()=>({})});
-    }catch(e){sbSt("⚠ بدون نت",true)}
-    finally{sbTicking=false}
-  };
-  tick();
-  setInterval(tick,10000);
-  document.addEventListener("visibilitychange",()=>{if(!document.hidden)tick()});
-  window.addEventListener("online",tick);
-}
-const SBDB={doc:()=>({set:()=>sbPush(),onSnapshot:cb=>sbWatch(cb)})};
-/* شاشة الدخول */
-function sbShowLogin(){
-  if(document.getElementById("sblogin"))return;
-  const o=document.createElement("div");o.id="sblogin";
-  o.style.cssText="position:fixed;inset:0;z-index:1000;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto";
-  o.innerHTML='<div class="card" style="width:100%;max-width:380px;margin:0"><div style="font-size:20px;font-weight:bold;color:var(--pr);margin-bottom:6px">🧱 إدارة مخزن السيراميك</div><div class="hint">سجّل الدخول عشان تفتح البرنامج</div><label>الإيميل</label><input id="sbem" type="email" dir="ltr" autocomplete="username" style="text-align:left"><label>الباسورد</label><input id="sbpw" type="password" dir="ltr" autocomplete="current-password" style="text-align:left"><div id="sber" style="color:var(--bad);font-size:13px;min-height:20px;margin-bottom:6px"></div><button class="btn" id="sbgo" style="width:100%">دخول</button></div>';
-  document.body.appendChild(o);
-  const em=o.querySelector("#sbem"),pw=o.querySelector("#sbpw"),er=o.querySelector("#sber"),go=o.querySelector("#sbgo");
-  const old=sbLoad();if(old&&old.email)em.value=old.email;
-  const doIt=async()=>{
-    er.textContent="";
-    if(!em.value.trim()||!pw.value){er.textContent="اكتب الإيميل والباسورد";return}
-    go.disabled=true;go.textContent="جاري الدخول...";
-    try{await sbAuth("password",{email:em.value.trim(),password:pw.value});o.remove();sbStart()}
-    catch(e){er.textContent=e.status?"الإيميل أو الباسورد غلط":"مفيش اتصال بالنت، جرب تاني"}
-    go.disabled=false;go.textContent="دخول";
-  };
-  go.onclick=doIt;
-  [em,pw].forEach(i=>i.addEventListener("keydown",e=>{if(e.key==="Enter")doIt()}));
-  setTimeout(()=>(em.value?pw:em).focus(),50);
-}
-function sbHeader(){
-  const h=document.querySelector("header");if(!h||document.getElementById("sbst"))return;
-  h.insertAdjacentHTML("beforeend",'<span style="float:left;font-size:12px;font-weight:normal;display:flex;gap:8px;align-items:center"><span id="sbst"></span><button id="sbout" style="background:#0003;color:#fff;border:0;border-radius:8px;padding:5px 10px;font:inherit;cursor:pointer">خروج</button></span>');
-  document.getElementById("sbout").onclick=()=>{
-    const warn=sbDirty()?"فيه تعديلات لسه ما اتحفظتش على السحابة وهتضيع لو خرجت. ":"";
-    if(!confirm(warn+"تخرج من البرنامج؟ هيتمسح اللي على الجهاز ده بس، والأرقام بتفضل محفوظة على السحابة."))return;
-    sbSave(null);try{localStorage.removeItem(KEY);localStorage.removeItem(SBD);localStorage.removeItem("cwh_prev")}catch(e){}
-    location.reload();
-  };
-}
-async function sbStart(){if(sbInited)return;sbInited=true;await init();sbHeader();if(!sbDirty())sbSt("☁ متزامن")}
-async function sbBoot(){
-  if(window.claude){init();return}
-  if(sbLoad()){try{await sbToken()}catch(e){}}
-  if(sbLoad())sbStart();else sbShowLogin();
-}
-
-sbBoot();
+init();
 </script>
 <script>
 if("serviceWorker" in navigator){window.addEventListener("load",()=>{navigator.serviceWorker.register("sw.js").catch(()=>{})})}
