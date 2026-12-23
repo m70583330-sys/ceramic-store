@@ -2290,8 +2290,12 @@ function tab(t){
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{tab(b.dataset.t);render()});
 
 /* ---------- تسجيل الدخول والمزامنة مع Supabase ---------- */
-const SB_URL="https://tnqeobihykjahhnoysqw.supabase.co",SB_KEY="sb_publishable_RBI8-m0bvag4PLkyqxLmQQ_0QyEXRa8",SB_ROW="warehouse_v2",SBS="sb_sess",SBD="cwh_dirty";
+const SB_URL="https://tnqeobihykjahhnoysqw.supabase.co",SB_KEY="sb_publishable_RBI8-m0bvag4PLkyqxLmQQ_0QyEXRa8",SBS="sb_sess",SBD="cwh_dirty";
 let sbVer=0,sbTimer=null,sbPushing=false,sbSeen=null,sbInited=false,sbTicking=false;
+const sbClaims=()=>{try{const t=(sbLoad()||{}).access_token;return JSON.parse(decodeURIComponent(escape(atob(t.split(".")[1].replace(/-/g,"+").replace(/_/g,"/")+"===".slice((t.split(".")[1].length+3)%4)))))}catch(e){return {}}};
+const sbUid=()=>sbClaims().sub||"";
+const sbRow=()=>{const c=sbClaims();return "wh_"+((c.app_metadata&&c.app_metadata.group)||c.sub||"")};
+const sbErr=e=>e&&e.status?"⚠ مشكلة في الحفظ ("+e.status+")":"⚠ بدون نت";
 const sbLoad=()=>{try{return JSON.parse(localStorage.getItem(SBS)||"null")}catch(e){return null}};
 const sbSave=v=>{try{v?localStorage.setItem(SBS,JSON.stringify(v)):localStorage.removeItem(SBS)}catch(e){}};
 const sbDirty=()=>{try{return !!localStorage.getItem(SBD)}catch(e){return false}};
@@ -2313,16 +2317,20 @@ async function sbToken(force){
   }
 }
 async function sbReq(path,opt,retry){
-  const tk=await sbToken();
-  const r=await fetch(SB_URL+path,Object.assign({},opt,{headers:Object.assign({apikey:SB_KEY,Authorization:"Bearer "+tk,"Content-Type":"application/json"},(opt&&opt.headers)||{})}));
-  if(r.status===401&&!retry){await sbToken(true);return sbReq(path,opt,true)}
+  const tk=await sbToken(),o=opt||{};
+  const P=typeof path==="function"?path():path,B=typeof o.body==="function"?o.body():o.body;
+  const r=await fetch(SB_URL+P,Object.assign({},o,{body:B,headers:Object.assign({apikey:SB_KEY,Authorization:"Bearer "+tk,"Content-Type":"application/json"},o.headers||{})}));
+  if((r.status===401||r.status===403)&&!retry){await sbToken(true);return sbReq(path,opt,true)}
   if(!r.ok){const e=new Error("http "+r.status);e.status=r.status;throw e}
   return r;
 }
-async function sbGet(){const r=await sbReq("/rest/v1/store?key=eq."+SB_ROW+"&select=value,updated_at");const a=await r.json();return a[0]||null}
-async function sbUpsert(json){await sbReq("/rest/v1/store?on_conflict=key",{method:"POST",headers:{Prefer:"resolution=merge-duplicates,return=minimal"},body:JSON.stringify({key:SB_ROW,value:json,updated_at:new Date().toISOString()})})}
+/* لو الوضع اتغير (مشترك/منفصل) بنبدأ من نسخة السحابة الجديدة */
+function sbRowCheck(){const r=sbRow();try{const o=localStorage.getItem("cwh_row");if(o&&o!==r){localStorage.removeItem(SBD);sbSeen=null}localStorage.setItem("cwh_row",r)}catch(e){}}
+async function sbGet(){const r=await sbReq(()=>"/rest/v1/store?key=eq."+sbRow()+"&select=value,updated_at");const a=await r.json();return a[0]||null}
+async function sbUpsert(json){await sbReq("/rest/v1/store?on_conflict=key",{method:"POST",headers:{Prefer:"resolution=merge-duplicates,return=minimal"},body:()=>JSON.stringify({key:sbRow(),value:json,updated_at:new Date().toISOString()})})}
 /* أول ما يفتح: ناخد آخر نسخة من السحابة قبل ما نعرض أي حاجة */
 async function sbPull(){
+  sbRowCheck();
   if(sbDirty())return;
   try{
     const r=await Promise.race([sbGet(),new Promise((_,j)=>setTimeout(()=>j(new Error("timeout")),6000))]);
@@ -2333,7 +2341,7 @@ async function sbPull(){
       adopt(JSON.parse(r.value));
     }
     sbSt("☁ متزامن");
-  }catch(e){sbSt("⚠ بدون نت",true)}
+  }catch(e){sbSt(sbErr(e),true)}
 }
 /* الحفظ: بنجمّع التعديلات القريبة ونبعتها مرة واحدة */
 function sbPush(){
@@ -2346,6 +2354,7 @@ function sbPush(){
 }
 async function sbFlush(){
   if(sbPushing)return;
+  sbRowCheck();
   sbPushing=true;
   try{
     while(sbDirty()){
@@ -2355,7 +2364,7 @@ async function sbFlush(){
       if(v===sbVer){try{localStorage.removeItem(SBD)}catch(e){}}
     }
     sbSt("☁ متزامن");
-  }catch(e){sbSt("⚠ مش محفوظ على السحابة",true)}
+  }catch(e){sbSt(e&&e.status?sbErr(e):"⚠ مش محفوظ على السحابة",true)}
   finally{sbPushing=false}
 }
 /* متابعة التغييرات اللي بتيجي من أجهزة تانية */
@@ -2363,6 +2372,7 @@ function sbWatch(cb){
   const tick=async()=>{
     if(sbTicking||!sbLoad())return;
     if(sbTimer||sbPushing)return;
+    sbRowCheck();
     if(sbDirty()){sbFlush();return}
     sbTicking=true;
     const v=sbVer;
@@ -2375,7 +2385,7 @@ function sbWatch(cb){
       sbSeen=cur;
       if(r&&r.value&&S.sizes.length&&JSON.stringify(S)!==r.value){try{localStorage.setItem("cwh_prev",JSON.stringify(S))}catch(e){}}
       cb(r&&r.value?{exists:true,data:()=>({json:r.value})}:{exists:false,data:()=>({})});
-    }catch(e){sbSt("⚠ بدون نت",true)}
+    }catch(e){sbSt(sbErr(e),true)}
     finally{sbTicking=false}
   };
   tick();
@@ -2415,7 +2425,15 @@ function sbHeader(){
     location.reload();
   };
 }
-async function sbStart(){if(sbInited)return;sbInited=true;await init();sbHeader();if(!sbDirty())sbSt("☁ متزامن")}
+function sbOwner(){
+  const u=sbUid();if(!u)return;
+  try{
+    const o=localStorage.getItem("cwh_owner");
+    if(o&&o!==u){localStorage.removeItem(KEY);localStorage.removeItem(SBD);localStorage.removeItem("cwh_prev");localStorage.setItem("cwh_owner",u);if(sbInited){location.reload();return}}
+    localStorage.setItem("cwh_owner",u);
+  }catch(e){}
+}
+async function sbStart(){sbOwner();if(sbInited)return;sbInited=true;await init();sbHeader();if(!sbDirty())sbSt("☁ متزامن")}
 async function sbBoot(){
   if(window.claude){init();return}
   if(sbLoad()){try{await sbToken()}catch(e){}}
