@@ -1,0 +1,37 @@
+name: build-windows-app
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Prepare app
+        shell: bash
+        run: |
+          mkdir app
+          cp ceramic-app.html app/index.html
+          cat > app/package.json <<'EOF'
+          {"name":"ceramic-store","version":"1.0.0","description":"Ceramic Store","main":"main.js"}
+          EOF
+          cat > app/main.js <<'EOF'
+          const { app, BrowserWindow, Menu } = require('electron');
+          function createWindow() {
+            Menu.setApplicationMenu(null);
+            const w = new BrowserWindow({ width: 1280, height: 850, title: 'Ceramic Store', autoHideMenuBar: true });
+            w.loadFile('index.html');
+          }
+          app.whenReady().then(createWindow);
+          app.on('window-all-closed', () => app.quit());
+          EOF
+      - name: Install Electron
+        working-directory: app
+        run: npm install --save-dev electron@latest
+      - name: Build exe
+        run: npx --yes @electron/packager app Ceramic-Store --platform=win32 --arch=x64 --out=dist --overwrite
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ceramic-Store-Windows
+          path: dist/Ceramic-Store-win32-x64
