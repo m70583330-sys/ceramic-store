@@ -1,0 +1,109 @@
+name: build-sync
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Prepare app
+        shell: bash
+        run: |
+          mkdir app
+          cp app-sync.html app/index.html
+          cat > app/package.json <<'EOF'
+          {
+            "name": "ceramic-store",
+            "version": "1.0.0",
+            "description": "Ceramic Store",
+            "author": "Ceramic Store",
+            "main": "main.js",
+            "build": {
+              "appId": "com.ceramic.store",
+              "productName": "Ceramic Store",
+              "win": { "target": "nsis", "artifactName": "Ceramic-Store-Setup.exe" },
+              "nsis": { "oneClick": true, "perMachine": false, "createDesktopShortcut": true, "createStartMenuShortcut": true, "runAfterFinish": true },
+              "files": ["index.html", "main.js", "package.json"]
+            }
+          }
+          EOF
+          cat > app/main.js <<'EOF'
+          const { app, BrowserWindow, Menu } = require('electron');
+          function createWindow() {
+            Menu.setApplicationMenu(null);
+            const w = new BrowserWindow({ width: 1280, height: 850, title: 'Ceramic Store', autoHideMenuBar: true });
+            w.loadFile('index.html');
+          }
+          app.whenReady().then(createWindow);
+          app.on('window-all-closed', () => app.quit());
+          EOF
+      - name: Install tools
+        working-directory: app
+        run: npm install --save-dev electron@latest electron-builder@latest
+      - name: Build installer
+        working-directory: app
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npx electron-builder --win nsis --x64 --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ceramic-Win
+          path: app/dist/Ceramic-Store-Setup.exe
+  android:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Create app
+        run: |
+          mkdir capapp
+          cd capapp
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          mkdir www
+          cp ../app-sync.html www/index.html
+          npx cap init "Ceramic Store" com.ceramic.store --web-dir www
+          npx cap add android
+          npx cap sync android
+      - name: Build APK
+        working-directory: capapp/android
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../../Ceramic-Store.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ceramic-Android
+          path: Ceramic-Store.apk
+  release:
+    needs: [windows, android]
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Ceramic-*
+          merge-multiple: true
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          ls -l
+          zip -j ../Ceramic-Store-All.zip ./*
+          mv ../Ceramic-Store-All.zip .
+          gh release delete v1 --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create v1 ./* --repo "$GITHUB_REPOSITORY" --title "Ceramic Store" --notes "Windows installer and Android APK"
